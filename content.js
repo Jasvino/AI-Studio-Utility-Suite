@@ -1,4 +1,4 @@
-// AI Studio Helpers: "Delete from here" + "Clear chat" + "Search text" + "Go to top"
+// AI Studio Helpers: "Delete from here" + "Clear chat" + "Search text" + "Go to top" + "Auto-delete thoughts"
 (() => {
     'use strict';
 
@@ -9,6 +9,11 @@
     const SEARCH_STYLE_ID = 'custom-chat-search-style';
     const GO_TOP_BTN_ID = 'custom-go-to-top-btn';
     const TOOLBAR_STYLE_ID = 'custom-toolbar-buttons-style';
+
+    const AUTO_DELETE_ROW_ID = 'custom-auto-delete-thoughts-row';
+    const AUTO_DELETE_STYLE_ID = 'custom-auto-delete-thoughts-style';
+    const AUTO_DELETE_STORAGE_KEY = 'custom-aistudio-auto-delete-thoughts';
+    const HIDDEN_THOUGHT_ATTR = 'data-custom-hidden-thought';
 
     const SEARCH_MATCH_HIGHLIGHT = 'custom-chat-search-match';
     const SEARCH_ACTIVE_HIGHLIGHT = 'custom-chat-search-active';
@@ -59,6 +64,27 @@
             '[data-test-id*="share" i]',
             '[data-test-id*="compare" i]',
             '[data-test-id*="new-chat" i]'
+        ].join(', '),
+
+        // Auto-delete thoughts (Tools toggle & thought chunks)
+        runSettings: 'ms-run-settings, ms-prompt-run-settings',
+        settingsGroupHeader: '.settings-group-header',
+        settingsItem: '.settings-item',
+        toolSwitchItems: [
+            '[data-test-id="structuredOutputTooltip"]',
+            '[data-test-id="codeExecutionTooltip"]',
+            '[data-test-id="functionCallingTooltip"]',
+            '[data-test-id="searchAsAToolTooltip"]',
+            '[data-test-id="browseAsAToolTooltip"]',
+            'ms-browse-as-a-tool'
+        ].join(', '),
+        thoughtChunk: 'ms-thought-chunk',
+        promptChunk: 'ms-prompt-chunk',
+        outputContentChunks: 'ms-text-chunk, ms-cmark-node, ms-code-block, .markdown-content',
+        stopBtn: [
+            'run-button button.stoppable',
+            'run-button button[aria-label*="Stop" i]',
+            'button[aria-label="Stop"]'
         ].join(', ')
     };
 
@@ -96,6 +122,32 @@
         '.katex-mathml',
         '.MathJax_Assistive_MathML',
         'ms-thought-chunk mat-expansion-panel-header',
+        '[hidden]'
+    ].join(', ');
+
+    const THOUGHT_OUTPUT_EXCLUDED_SELECTOR = [
+        '.material-symbols-outlined',
+        '.material-icons',
+        '.turn-footer',
+        '.actions',
+        '.actions-container',
+        '.author-label',
+        '.cdk-visually-hidden',
+        '.sr-only',
+        '.visually-hidden',
+        '.katex-mathml',
+        '.MathJax_Assistive_MathML',
+        '.thinking-shimmer',
+        '.thought-collapsed-text',
+        '.status-message',
+        '.token-count',
+        'mat-progress-spinner',
+        'mat-progress-bar',
+        'ms-thought-chunk',
+        'ms-function-call-chunk',
+        'ms-grounding-sources',
+        'ms-search-entry-point',
+        'ms-hallucinations-disclaimer',
         '[hidden]'
     ].join(', ');
 
@@ -154,6 +206,23 @@
     let lastScrollbarCount = -1;
     let lastDomTurnCount = -1;
 
+    // Auto-delete thoughts state
+    let autoDeleteThoughtsEnabled = loadAutoDeleteThoughtsSetting();
+    let toolsToggleSyncQueued = false;
+    let observedRunSettings = null;
+    let autoDeleteScanQueued = false;
+    let isAutoDeletingThought = false;
+    let routeIgnoreUntil = Date.now() + 1200;
+    let lastGenerationTriggerAt = 0;
+    let lastUserScrollAt = 0;
+    let autoDeleteRetryTimer = null;
+    let ignoredHistoricalTurns = new WeakSet();
+    let armedThoughtTurns = new WeakSet();
+    let handledThoughtTurns = new WeakSet();
+    let waitForStreamEndTurns = new WeakSet();
+    let thoughtDeleteAttempts = new WeakMap();
+    const pendingAutoDeleteTurns = new Set();
+
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
     const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
@@ -192,11 +261,8 @@
         return false;
     }
 
-    // =========================================================================
-    // Feature 1 & 4: Delete from here + Clear chat
-    // =========================================================================
-
-    function getMenuItemLabelText(el) {
+    function getLabelTextWithoutIcons(el) {
+        if (!el) return '';
         let text = '';
         const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
         let node;
@@ -207,6 +273,14 @@
             text += node.nodeValue;
         }
         return text.replace(/\s+/g, ' ').trim();
+    }
+
+    // =========================================================================
+    // Feature 1 & 4: Delete from here + Clear chat
+    // =========================================================================
+
+    function getMenuItemLabelText(el) {
+        return getLabelTextWithoutIcons(el);
     }
 
     function hasMessagesInCurrentChat() {
@@ -531,7 +605,7 @@
         rawModeAnchor.after(clearBtn);
     }
 
-    // Track which chat turn's three-dots button the user clicked
+    // Track which chat turn's three-dots button the user clicked & generation triggers
     document.addEventListener(
         'click',
         (e) => {
@@ -544,13 +618,29 @@
                 lastClickedTurn = null;
             }
 
-            // Invalidate search turn cache if user runs/sends a prompt or clicks delete in menu
             if (
-                e.target.closest('run-button, button[aria-label="Run"], button[type="submit"]') ||
-                (e.target.closest(SELECTORS.menuItem) &&
-                    /\bDelete\b/i.test(e.target.closest(SELECTORS.menuItem).textContent))
+                e.target.closest(
+                    'run-button, button[aria-label*="Run" i], button[aria-label*="Rerun" i], button[iconname="refresh"], button[type="submit"]'
+                ) ||
+                (e.target.closest('ms-chat-turn button') &&
+                    /\b(Save|Rerun)\b/i.test(e.target.closest('ms-chat-turn button').textContent))
+            ) {
+                lastGenerationTriggerAt = Date.now();
+                invalidateChatCache(false);
+            } else if (
+                e.target.closest(SELECTORS.menuItem) &&
+                /\bDelete\b/i.test(e.target.closest(SELECTORS.menuItem).textContent)
             ) {
                 invalidateChatCache(false);
+            }
+
+            // Re-sync Tools toggle right away when user expands/collapses Tools or opens Run Settings
+            if (
+                e.target.closest(
+                    `${SELECTORS.settingsGroupHeader}, button[aria-label*="run settings" i], button[aria-label*="settings" i]`
+                )
+            ) {
+                setTimeout(scheduleToolsToggleSync, 20);
             }
         },
         true
@@ -637,6 +727,7 @@
         const turnsToDelete = allTurns.slice(targetIndex);
 
         isDeleting = true;
+        clearPendingAutoDeleteState();
         invalidateChatCache(true);
         if (isSearchOpen) clearSearchResults();
 
@@ -669,6 +760,7 @@
 
         isDeleting = true;
         lastClickedTurn = null;
+        clearPendingAutoDeleteState();
         invalidateChatCache(true);
         if (isSearchOpen) clearSearchResults();
 
@@ -1620,23 +1712,42 @@
         true
     );
 
-    // Track keyboard Enter in prompt box to invalidate cached turns when a new prompt is sent
+    // Track keyboard Enter in prompt box / turn editor to invalidate cache & mark generation start
     document.addEventListener(
         'keydown',
         (e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+            if (e.key === 'Enter' && !e.isComposing) {
                 const target = e.target;
-                if (
+                const isInPromptBox =
                     target instanceof HTMLTextAreaElement &&
                     !target.closest(`#${SEARCH_PANEL_ID}`) &&
-                    target.closest('ms-prompt-box, .prompt-box-container, ms-chunk-editor, footer')
+                    target.closest('ms-prompt-box, .prompt-box-container, ms-chunk-editor, footer');
+                const isInTurnEditor =
+                    target instanceof HTMLTextAreaElement &&
+                    target.closest(SELECTORS.turn);
+
+                if (
+                    (isInPromptBox && !e.shiftKey) ||
+                    ((e.ctrlKey || e.metaKey) && (isInPromptBox || isInTurnEditor))
                 ) {
+                    lastGenerationTriggerAt = Date.now();
                     invalidateChatCache(false);
                 }
             }
         },
         true
     );
+
+    // Track explicit user scroll gestures to distinguish manual scrolling from live streaming
+    for (const evtName of ['wheel', 'touchstart', 'touchmove']) {
+        document.addEventListener(
+            evtName,
+            () => {
+                lastUserScrollAt = Date.now();
+            },
+            { passive: true, capture: true }
+        );
+    }
 
     function collectTurnText(turn) {
         let fullText = '';
@@ -2776,14 +2887,964 @@
     }
 
     // =========================================================================
+    // Feature 5: Auto-delete thoughts (Tools toggle + live deletion)
+    // =========================================================================
+
+    function loadAutoDeleteThoughtsSetting() {
+        try {
+            return window.localStorage.getItem(AUTO_DELETE_STORAGE_KEY) === 'true';
+        } catch {
+            return false;
+        }
+    }
+
+    function saveAutoDeleteThoughtsSetting(enabled) {
+        try {
+            window.localStorage.setItem(AUTO_DELETE_STORAGE_KEY, enabled ? 'true' : 'false');
+        } catch {
+            // Ignore storage restrictions
+        }
+    }
+
+    function ensureAutoDeleteStyles() {
+        if (document.getElementById(AUTO_DELETE_STYLE_ID)) return;
+
+        const style = document.createElement('style');
+        style.id = AUTO_DELETE_STYLE_ID;
+        style.textContent = `
+            [${HIDDEN_THOUGHT_ATTR}="1"] {
+                display: none !important;
+            }
+            #${AUTO_DELETE_ROW_ID} mat-slide-toggle,
+            #${AUTO_DELETE_ROW_ID} button[role="switch"] {
+                cursor: pointer;
+            }
+            #${AUTO_DELETE_ROW_ID}:not([data-cloned-native="1"]) {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 12px;
+                min-height: 36px;
+                padding: 4px 0;
+            }
+            #${AUTO_DELETE_ROW_ID}:not([data-cloned-native="1"]) .custom-auto-delete-label {
+                font-size: 13px;
+                font-weight: 400;
+                line-height: 1.4;
+                margin: 0;
+                color: inherit;
+            }
+            #${AUTO_DELETE_ROW_ID}:not([data-cloned-native="1"]) .custom-fallback-switch {
+                position: relative;
+                box-sizing: border-box;
+                width: 36px;
+                height: 20px;
+                padding: 0;
+                margin: 0;
+                border: 1px solid light-dark(rgba(0, 0, 0, 0.32), rgba(255, 255, 255, 0.35));
+                border-radius: 999px;
+                background-color: light-dark(rgba(60, 64, 67, 0.14), rgba(255, 255, 255, 0.14));
+                cursor: pointer;
+                transition: background-color 0.15s ease, border-color 0.15s ease;
+                flex: 0 0 auto;
+            }
+            #${AUTO_DELETE_ROW_ID}:not([data-cloned-native="1"]) .custom-fallback-switch::after {
+                content: '';
+                position: absolute;
+                top: 2px;
+                left: 2px;
+                width: 14px;
+                height: 14px;
+                border-radius: 50%;
+                background-color: light-dark(#5f6368, #c4c7c5);
+                transition: transform 0.15s ease, background-color 0.15s ease;
+            }
+            #${AUTO_DELETE_ROW_ID}:not([data-cloned-native="1"]) .custom-fallback-switch[aria-checked="true"] {
+                background-color: light-dark(#1a73e8, #8ab4f8);
+                border-color: light-dark(#1a73e8, #8ab4f8);
+            }
+            #${AUTO_DELETE_ROW_ID}:not([data-cloned-native="1"]) .custom-fallback-switch[aria-checked="true"]::after {
+                transform: translateX(16px);
+                background-color: light-dark(#ffffff, #062e6f);
+            }
+        `;
+        (document.head || document.documentElement).appendChild(style);
+    }
+
+    function findVisibleRunSettings() {
+        for (const el of document.querySelectorAll(SELECTORS.runSettings)) {
+            if (isVisible(el)) return el;
+        }
+        return null;
+    }
+
+    function findToolsSection(runSettings) {
+        if (!runSettings) return null;
+
+        let toolsHeader = null;
+        for (const header of runSettings.querySelectorAll(SELECTORS.settingsGroupHeader)) {
+            if (/^tools$/i.test(getLabelTextWithoutIcons(header))) {
+                toolsHeader = header;
+                break;
+            }
+        }
+
+        let toolsGroup = toolsHeader
+            ? toolsHeader.closest('.field-group, .settings-group, mat-expansion-panel')
+            : null;
+
+        // Language-agnostic fallback using known native tool selectors
+        if (!toolsGroup || toolsGroup === runSettings) {
+            const knownTool = runSettings.querySelector(SELECTORS.toolSwitchItems);
+            if (knownTool) {
+                const candidateGroup = knownTool.closest(
+                    '.field-group, .settings-group, mat-expansion-panel'
+                );
+                if (candidateGroup && candidateGroup !== runSettings) {
+                    toolsGroup = candidateGroup;
+                    if (!toolsHeader) {
+                        toolsHeader = toolsGroup.querySelector(SELECTORS.settingsGroupHeader);
+                    }
+                }
+            }
+        }
+
+        const listItems = [];
+        const seen = new Set();
+
+        const addListItem = (item) => {
+            if (!item || item.id === AUTO_DELETE_ROW_ID) return;
+            if (item.matches(SELECTORS.settingsGroupHeader)) return;
+            if (item.closest(`#${AUTO_DELETE_ROW_ID}`)) return;
+
+            // If a tool row sits inside a custom element wrapper (e.g. ms-browse-as-a-tool), use the wrapper as list anchor
+            const browseWrapper = item.closest('ms-browse-as-a-tool');
+            const normalized =
+                browseWrapper && (!toolsGroup || toolsGroup.contains(browseWrapper))
+                    ? browseWrapper
+                    : item;
+
+            if (!seen.has(normalized)) {
+                seen.add(normalized);
+                listItems.push(normalized);
+            }
+        };
+
+        if (toolsGroup && toolsGroup !== runSettings) {
+            for (const el of toolsGroup.querySelectorAll(
+                `${SELECTORS.toolSwitchItems}, ${SELECTORS.settingsItem}:not(${SELECTORS.settingsGroupHeader})`
+            )) {
+                addListItem(el);
+            }
+        } else if (toolsHeader) {
+            let sibling = toolsHeader.nextElementSibling;
+            while (sibling) {
+                if (
+                    sibling.matches('.settings-group-header, mat-divider') ||
+                    sibling.querySelector('.settings-group-header')
+                ) {
+                    break;
+                }
+                if (sibling.matches(`${SELECTORS.toolSwitchItems}, ${SELECTORS.settingsItem}`)) {
+                    addListItem(sibling);
+                } else {
+                    for (const nested of sibling.querySelectorAll(
+                        `${SELECTORS.toolSwitchItems}, ${SELECTORS.settingsItem}`
+                    )) {
+                        addListItem(nested);
+                    }
+                }
+                sibling = sibling.nextElementSibling;
+            }
+        }
+
+        if (listItems.length === 0) return null;
+
+        const visibleItems = listItems.filter(isVisible);
+        if (visibleItems.length === 0) {
+            return { collapsed: true, listItems, visibleItems, toolsGroup, toolsHeader };
+        }
+
+        return {
+            collapsed: false,
+            listItems,
+            visibleItems,
+            lastVisibleItem: visibleItems[visibleItems.length - 1],
+            toolsGroup,
+            toolsHeader
+        };
+    }
+
+    function findTemplateToolRow(section, runSettings) {
+        const preferredSelectors = [
+            '[data-test-id="codeExecutionTooltip"]',
+            '[data-test-id="browseAsAToolTooltip"]',
+            '[data-test-id="searchAsAToolTooltip"]',
+            '[data-test-id="structuredOutputTooltip"]',
+            '[data-test-id="functionCallingTooltip"]'
+        ];
+
+        const resolveRow = (el) => {
+            if (!el) return null;
+            if (el.matches(SELECTORS.settingsItem)) return el;
+            return el.querySelector(SELECTORS.settingsItem) || el.closest(SELECTORS.settingsItem) || el;
+        };
+
+        const roots = [section.toolsGroup, runSettings].filter(Boolean);
+        for (const root of roots) {
+            for (const sel of preferredSelectors) {
+                const match = root.querySelector(sel);
+                if (!match || match.id === AUTO_DELETE_ROW_ID) continue;
+                const row = resolveRow(match);
+                if (
+                    row &&
+                    row.id !== AUTO_DELETE_ROW_ID &&
+                    isVisible(row) &&
+                    row.querySelector('button[role="switch"], input[type="checkbox"]')
+                ) {
+                    return row;
+                }
+            }
+        }
+
+        for (const item of section.visibleItems) {
+            const row = resolveRow(item);
+            if (
+                row &&
+                row.id !== AUTO_DELETE_ROW_ID &&
+                row.querySelector('button[role="switch"], input[type="checkbox"]')
+            ) {
+                return row;
+            }
+        }
+
+        return null;
+    }
+
+    function syncAutoDeleteToggleVisual(row, enabled) {
+        if (!row) return;
+
+        const slideToggle = row.querySelector('mat-slide-toggle');
+        if (slideToggle) {
+            if (slideToggle.classList.contains('mat-mdc-slide-toggle-checked') !== enabled) {
+                slideToggle.classList.toggle('mat-mdc-slide-toggle-checked', enabled);
+            }
+        }
+
+        const switchBtn = row.querySelector('button[role="switch"], [role="switch"]');
+        if (switchBtn) {
+            const expectedAria = enabled ? 'true' : 'false';
+            if (switchBtn.getAttribute('aria-checked') !== expectedAria) {
+                switchBtn.setAttribute('aria-checked', expectedAria);
+            }
+            if (switchBtn.classList.contains('mdc-switch')) {
+                if (switchBtn.classList.contains('mdc-switch--selected') !== enabled) {
+                    switchBtn.classList.toggle('mdc-switch--selected', enabled);
+                }
+                if (switchBtn.classList.contains('mdc-switch--checked') !== enabled) {
+                    switchBtn.classList.toggle('mdc-switch--checked', enabled);
+                }
+                if (switchBtn.classList.contains('mdc-switch--unselected') === enabled) {
+                    switchBtn.classList.toggle('mdc-switch--unselected', !enabled);
+                }
+            }
+        }
+
+        const checkboxInput = row.querySelector('input[type="checkbox"]');
+        if (checkboxInput && checkboxInput.checked !== enabled) {
+            checkboxInput.checked = enabled;
+        }
+    }
+
+    function setAutoDeleteThoughtsEnabled(enabled) {
+        const nextVal = Boolean(enabled);
+        const wasEnabled = autoDeleteThoughtsEnabled;
+        autoDeleteThoughtsEnabled = nextVal;
+        saveAutoDeleteThoughtsSetting(nextVal);
+
+        const row = document.getElementById(AUTO_DELETE_ROW_ID);
+        if (row) {
+            syncAutoDeleteToggleVisual(row, nextVal);
+        }
+
+        if (!nextVal) {
+            clearPendingAutoDeleteState();
+        } else if (!wasEnabled) {
+            // Only apply to newly completing thoughts after enabling; keep any currently-thinking turn armed
+            markExistingTurnsAsHistorical({ includeActiveThinking: false });
+            scheduleAutoDeleteScan();
+        }
+    }
+
+    function createAutoDeleteRowFromNative(templateRow) {
+        const row = templateRow.cloneNode(true);
+        row.id = AUTO_DELETE_ROW_ID;
+        row.dataset.clonedNative = '1';
+
+        const stripAttrs = [
+            'disabled',
+            'aria-disabled',
+            'aria-describedby',
+            'aria-label',
+            'cdk-describedby-host',
+            'jsaction',
+            'jslog',
+            'mattooltip',
+            'title',
+            'style'
+        ];
+        const cleanNodeAttrs = (el, isRoot = false) => {
+            if (!isRoot) {
+                el.removeAttribute('id');
+            }
+            el.removeAttribute('for');
+            el.removeAttribute('aria-labelledby');
+            el.removeAttribute('aria-controls');
+            el.removeAttribute('aria-owns');
+            for (const attr of stripAttrs) {
+                el.removeAttribute(attr);
+            }
+            for (const attr of Array.from(el.attributes)) {
+                if (attr.name.startsWith('data-test')) {
+                    el.removeAttribute(attr.name);
+                }
+            }
+            el.classList.remove(
+                'mat-mdc-slide-toggle-disabled',
+                'mdc-switch--disabled',
+                'cdk-focused',
+                'cdk-mouse-focused',
+                'cdk-keyboard-focused',
+                'cdk-program-focused',
+                'disabled'
+            );
+        };
+
+        cleanNodeAttrs(row, true);
+        for (const desc of row.querySelectorAll('*')) {
+            cleanNodeAttrs(desc, false);
+        }
+
+        // Strip tool-specific extras (search sub-labels, edit buttons, badges, tooltips, hidden labels)
+        for (const extra of row.querySelectorAll(
+            '.search-source, .edit-function-declarations-button, button:not([role="switch"]), a, mat-select, [class*="badge" i], [class*="chip" i], [class*="subtitle" i], .cdk-visually-hidden, .sr-only, .visually-hidden'
+        )) {
+            extra.remove();
+        }
+
+        const collectTextNodes = (excludeToggle) => {
+            const nodes = [];
+            const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+            let node;
+            while ((node = walker.nextNode())) {
+                if (!node.nodeValue || node.nodeValue.trim().length === 0) continue;
+                const parent = node.parentElement;
+                if (!parent) continue;
+                if (parent.closest(`${SELECTORS.icon}, svg, script, style`)) continue;
+                if (excludeToggle && parent.closest('mat-slide-toggle, .mdc-switch, [role="switch"]')) continue;
+                nodes.push(node);
+            }
+            return nodes;
+        };
+
+        let labelNodes = collectTextNodes(true);
+        if (labelNodes.length === 0) {
+            labelNodes = collectTextNodes(false);
+        }
+
+        if (labelNodes.length > 0) {
+            const preferredNode =
+                labelNodes.find((n) =>
+                    n.parentElement.closest(
+                        '.item-description, h1, h2, h3, h4, p, [class*="title" i], [class*="label" i], [class*="name" i]'
+                    )
+                ) || labelNodes[0];
+
+            preferredNode.nodeValue = 'Auto-delete thoughts';
+
+            // Clear every other non-icon text node (including cloned descriptions or switch <label> text)
+            for (const n of collectTextNodes(false)) {
+                if (n === preferredNode) continue;
+                const p = n.parentElement;
+                n.nodeValue = '';
+                if (
+                    p &&
+                    p !== row &&
+                    !p.closest('mat-slide-toggle, .item-input-toggle') &&
+                    p.textContent.trim() === '' &&
+                    p.children.length === 0 &&
+                    !p.contains(preferredNode)
+                ) {
+                    p.remove();
+                }
+            }
+        } else {
+            const fallbackTitle = document.createElement('span');
+            fallbackTitle.textContent = 'Auto-delete thoughts';
+            const aboutArea = row.querySelector('.item-description, .item-about');
+            if (aboutArea) {
+                aboutArea.prepend(fallbackTitle);
+            } else {
+                row.prepend(fallbackTitle);
+            }
+        }
+
+        row.title = 'Automatically delete model thoughts right after text output begins';
+
+        const switchBtn = row.querySelector('button[role="switch"], [role="switch"]');
+        if (switchBtn) {
+            if (switchBtn.tagName === 'BUTTON') switchBtn.type = 'button';
+            switchBtn.disabled = false;
+            switchBtn.setAttribute('aria-label', 'Auto-delete thoughts');
+        }
+
+        const clickTarget = row.querySelector('mat-slide-toggle') || switchBtn || row;
+        clickTarget.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setAutoDeleteThoughtsEnabled(!autoDeleteThoughtsEnabled);
+        });
+
+        syncAutoDeleteToggleVisual(row, autoDeleteThoughtsEnabled);
+        return row;
+    }
+
+    function createFallbackAutoDeleteRow() {
+        const row = document.createElement('div');
+        row.id = AUTO_DELETE_ROW_ID;
+        row.className = 'settings-item';
+        row.title = 'Automatically delete model thoughts right after text output begins';
+
+        const label = document.createElement('span');
+        label.className = 'custom-auto-delete-label';
+        label.textContent = 'Auto-delete thoughts';
+
+        const switchBtn = document.createElement('button');
+        switchBtn.type = 'button';
+        switchBtn.className = 'custom-fallback-switch';
+        switchBtn.setAttribute('role', 'switch');
+        switchBtn.setAttribute('aria-label', 'Auto-delete thoughts');
+
+        switchBtn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setAutoDeleteThoughtsEnabled(!autoDeleteThoughtsEnabled);
+        });
+
+        row.append(label, switchBtn);
+        syncAutoDeleteToggleVisual(row, autoDeleteThoughtsEnabled);
+        return row;
+    }
+
+    const runSettingsObserver = new MutationObserver(() => {
+        scheduleToolsToggleSync();
+    });
+
+    function scheduleToolsToggleSync() {
+        if (toolsToggleSyncQueued) return;
+        toolsToggleSyncQueued = true;
+        requestAnimationFrame(() => {
+            toolsToggleSyncQueued = false;
+            ensureAutoDeleteToolsToggle();
+        });
+    }
+
+    function ensureAutoDeleteToolsToggle() {
+        ensureAutoDeleteStyles();
+
+        const runSettings = findVisibleRunSettings();
+        const existingRow = document.getElementById(AUTO_DELETE_ROW_ID);
+
+        if (!runSettings) {
+            if (observedRunSettings) {
+                runSettingsObserver.disconnect();
+                observedRunSettings = null;
+            }
+            return;
+        }
+
+        if (observedRunSettings !== runSettings) {
+            runSettingsObserver.disconnect();
+            observedRunSettings = runSettings;
+            runSettingsObserver.observe(runSettings, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ['style', 'class', 'hidden', 'aria-expanded']
+            });
+        }
+
+        const section = findToolsSection(runSettings);
+        if (!section || section.collapsed || !section.lastVisibleItem) {
+            if (existingRow) existingRow.remove();
+            return;
+        }
+
+        const anchor = section.lastVisibleItem;
+        const templateRow = findTemplateToolRow(section, runSettings);
+
+        let row = existingRow;
+        if (!row) {
+            row = templateRow
+                ? createAutoDeleteRowFromNative(templateRow)
+                : createFallbackAutoDeleteRow();
+        } else if (row.dataset.clonedNative !== '1' && templateRow) {
+            const upgraded = createAutoDeleteRowFromNative(templateRow);
+            row.replaceWith(upgraded);
+            row = upgraded;
+        } else {
+            syncAutoDeleteToggleVisual(row, autoDeleteThoughtsEnabled);
+        }
+
+        const alreadyInPlace =
+            row.parentElement === anchor.parentElement &&
+            anchor.nextElementSibling === row;
+
+        if (!alreadyInPlace) {
+            anchor.after(row);
+        }
+    }
+
+    // --- Live thought detection & deletion ---
+
+    function isUserTurn(turn) {
+        if (!turn) return false;
+        return Boolean(
+            turn.classList.contains('user') ||
+            turn.querySelector('.chat-turn-container.user, .user-prompt-container')
+        );
+    }
+
+    function isModelGenerating() {
+        if (document.querySelector(SELECTORS.stopBtn)) return true;
+        for (const btn of document.querySelectorAll('run-button button')) {
+            const icon = btn.querySelector(SELECTORS.icon);
+            const iconName = icon ? icon.textContent.trim() : '';
+            if (iconName === 'stop' || iconName === 'stop_circle') return true;
+        }
+        if (document.querySelector(`${SELECTORS.thoughtChunk} .thinking-shimmer`)) return true;
+        return false;
+    }
+
+    function extractCleanNonThoughtText(root) {
+        if (!root || !root.isConnected) return '';
+        let text = '';
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        let node;
+        while ((node = walker.nextNode())) {
+            const val = node.nodeValue;
+            if (!val || !val.trim()) continue;
+
+            const parent = node.parentElement;
+            if (!parent) continue;
+            if (SEARCH_EXCLUDED_TAGS.has(parent.tagName)) continue;
+            if (parent.closest(THOUGHT_OUTPUT_EXCLUDED_SELECTOR)) continue;
+            if (parent.closest('button, mat-icon, ms-chat-turn-options')) continue;
+
+            text += val;
+            if (text.trim().length > 0) return text;
+        }
+        return text;
+    }
+
+    function hasNonThoughtOutputText(turn) {
+        if (!turn || !turn.isConnected || isUserTurn(turn)) return false;
+
+        const chunks = turn.querySelectorAll(SELECTORS.outputContentChunks);
+        for (const chunk of chunks) {
+            if (chunk.closest(SELECTORS.thoughtChunk)) continue;
+            if (chunk.closest(THOUGHT_OUTPUT_EXCLUDED_SELECTOR)) continue;
+            if (extractCleanNonThoughtText(chunk).trim().length > 0) {
+                return true;
+            }
+        }
+
+        if (chunks.length === 0) {
+            const turnContent = turn.querySelector('.turn-content');
+            if (turnContent && extractCleanNonThoughtText(turnContent).trim().length > 0) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    function isThoughtOnlyTurn(turn) {
+        if (!turn || !turn.isConnected || isUserTurn(turn)) return false;
+        if (!turn.querySelector(SELECTORS.thoughtChunk)) return false;
+        if (hasNonThoughtOutputText(turn)) return false;
+        if (turn.querySelector('ms-file-chunk, ms-image-chunk, ms-function-call-chunk')) {
+            return false;
+        }
+        return true;
+    }
+
+    function isActivelyThinkingTurn(turn) {
+        if (!isThoughtOnlyTurn(turn)) return false;
+        if (turn.querySelector('.thinking-shimmer')) return true;
+
+        let next = turn.nextElementSibling;
+        while (next) {
+            if (next.matches && next.matches(SELECTORS.turn)) {
+                if (isUserTurn(next)) break;
+                if (hasNonThoughtOutputText(next)) return false;
+                if (!isTurnEmptyPlaceholder(next)) return false;
+            }
+            next = next.nextElementSibling;
+        }
+        return true;
+    }
+
+    function markExistingTurnsAsHistorical({ includeActiveThinking = true } = {}) {
+        for (const turn of document.querySelectorAll(SELECTORS.turn)) {
+            if (!includeActiveThinking && isActivelyThinkingTurn(turn)) continue;
+            ignoredHistoricalTurns.add(turn);
+        }
+    }
+
+    function clearPendingAutoDeleteState() {
+        pendingAutoDeleteTurns.clear();
+        clearTimeout(autoDeleteRetryTimer);
+        autoDeleteRetryTimer = null;
+    }
+
+    function resetAutoDeleteForRouteChange() {
+        clearPendingAutoDeleteState();
+        routeIgnoreUntil = Date.now() + 1200;
+        lastGenerationTriggerAt = 0;
+        ignoredHistoricalTurns = new WeakSet();
+        armedThoughtTurns = new WeakSet();
+        handledThoughtTurns = new WeakSet();
+        waitForStreamEndTurns = new WeakSet();
+        thoughtDeleteAttempts = new WeakMap();
+        markExistingTurnsAsHistorical({ includeActiveThinking: true });
+    }
+
+    function scheduleAutoDeleteRetry(delayMs = 150) {
+        if (autoDeleteRetryTimer !== null) return;
+        autoDeleteRetryTimer = setTimeout(() => {
+            autoDeleteRetryTimer = null;
+            if (!autoDeleteThoughtsEnabled || isDeleting) return;
+            drainAutoDeleteQueue();
+        }, delayMs);
+    }
+
+    function scheduleAutoDeleteScan() {
+        if (!autoDeleteThoughtsEnabled || isDeleting || autoDeleteScanQueued) return;
+        autoDeleteScanQueued = true;
+        queueMicrotask(() => {
+            autoDeleteScanQueued = false;
+            scanForAutoDeleteThoughts();
+        });
+    }
+
+    function findThoughtOnlyContainerInTurn(turn, thoughtChunk) {
+        const promptChunk = thoughtChunk.closest(SELECTORS.promptChunk);
+        if (promptChunk && turn.contains(promptChunk)) {
+            const hasNonThoughtChunk = Array.from(
+                promptChunk.querySelectorAll(SELECTORS.outputContentChunks)
+            ).some((el) => !el.closest(SELECTORS.thoughtChunk));
+            if (!hasNonThoughtChunk) return promptChunk;
+        }
+        return thoughtChunk;
+    }
+
+    async function handleInlineThoughtChunkRemoval(turn) {
+        const thoughtChunks = Array.from(turn.querySelectorAll(SELECTORS.thoughtChunk));
+        for (const chunk of thoughtChunks) {
+            const container = findThoughtOnlyContainerInTurn(turn, chunk);
+            const turnLevelOpt = turn.querySelector(SELECTORS.turnOptionsBtn);
+
+            // Only click a native delete/options control if it is strictly scoped to the thought chunk itself
+            const scopedDeleteBtn = Array.from(container.querySelectorAll('button')).find((btn) => {
+                if (btn === turnLevelOpt) return false;
+                if (btn.closest('mat-expansion-panel-header')) return false;
+                const icon = btn.querySelector(SELECTORS.icon);
+                const iconName = icon ? icon.textContent.trim() : '';
+                const aria = btn.getAttribute('aria-label') || '';
+                return iconName === 'delete' || /\bdelete\b/i.test(aria);
+            });
+
+            if (
+                scopedDeleteBtn &&
+                !scopedDeleteBtn.disabled &&
+                scopedDeleteBtn.getAttribute('aria-disabled') !== 'true'
+            ) {
+                scopedDeleteBtn.click();
+                await sleep(30);
+                if (!container.isConnected) continue;
+            }
+
+            if (container.isConnected) {
+                container.setAttribute(HIDDEN_THOUGHT_ATTR, '1');
+            }
+        }
+    }
+
+    async function autoDeleteThoughtTurn(turn) {
+        const startPathname = window.location.pathname;
+        if (!autoDeleteThoughtsEnabled || isDeleting) return 'abort';
+        if (!turn || !turn.isConnected || !isThoughtOnlyTurn(turn)) return 'done';
+
+        // Defer cleanly if the user already has a menu open
+        if (document.querySelector(SELECTORS.menuContent)) {
+            return 'retry-soon';
+        }
+
+        const scrollContainer = getPrimaryChatScrollContainer();
+        const prevScrollTop = scrollContainer ? scrollContainer.scrollTop : 0;
+        const wasNearBottom = Boolean(
+            scrollContainer &&
+            scrollContainer.scrollHeight - scrollContainer.scrollTop - scrollContainer.clientHeight < 140
+        );
+
+        turn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+        const innerContainer = turn.querySelector('.chat-turn-container');
+        if (innerContainer) {
+            innerContainer.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+        }
+
+        let optBtn = turn.querySelector(SELECTORS.turnOptionsBtn);
+        if (!optBtn) {
+            await waitUntil(
+                () =>
+                    !turn.isConnected ||
+                    !autoDeleteThoughtsEnabled ||
+                    isDeleting ||
+                    Boolean(turn.querySelector(SELECTORS.turnOptionsBtn)),
+                300,
+                20
+            );
+            if (!turn.isConnected) return 'done';
+            if (!autoDeleteThoughtsEnabled || isDeleting) return 'abort';
+            optBtn = turn.querySelector(SELECTORS.turnOptionsBtn);
+        }
+
+        if (!optBtn || optBtn.disabled || optBtn.getAttribute('aria-disabled') === 'true') {
+            return isModelGenerating() ? 'wait-stream' : 'retry';
+        }
+
+        const optRect = optBtn.getBoundingClientRect();
+        if (optRect.width === 0 || optRect.height === 0) {
+            turn.scrollIntoView({ block: 'center', behavior: 'instant' });
+        }
+
+        optBtn.click();
+
+        const menu = await waitForElement(SELECTORS.menuContent, 1000);
+        if (!menu || window.location.pathname !== startPathname) {
+            if (document.querySelector(SELECTORS.menuContent)) await closeOpenMenus();
+            return isModelGenerating() ? 'wait-stream' : 'retry';
+        }
+
+        const deleteBtn = findNativeDeleteButton(menu);
+        if (!deleteBtn || deleteBtn.disabled || deleteBtn.getAttribute('aria-disabled') === 'true') {
+            await closeOpenMenus();
+            return isModelGenerating() ? 'wait-stream' : 'retry';
+        }
+
+        deleteBtn.click();
+
+        const deleted = await waitUntil(
+            () =>
+                ((!document.body.contains(turn) || !turn.querySelector(SELECTORS.thoughtChunk)) &&
+                    !document.querySelector(SELECTORS.menuContent)) ||
+                window.location.pathname !== startPathname,
+            2000,
+            15
+        );
+
+        if (!deleted) {
+            await closeOpenMenus();
+            return isModelGenerating() ? 'wait-stream' : 'retry';
+        }
+
+        invalidateChatCache(false);
+
+        // Guard against Angular Material focus restoration causing a scroll jump on close
+        if (scrollContainer && scrollContainer.isConnected) {
+            await nextFrame();
+            if (wasNearBottom) {
+                const distFromBottom =
+                    scrollContainer.scrollHeight -
+                    scrollContainer.scrollTop -
+                    scrollContainer.clientHeight;
+                if (distFromBottom > 140) {
+                    scrollContainer.scrollTop = scrollContainer.scrollHeight;
+                }
+            } else if (Math.abs(scrollContainer.scrollTop - prevScrollTop) > 120) {
+                scrollContainer.scrollTop = prevScrollTop;
+            }
+        }
+
+        return 'done';
+    }
+
+    async function drainAutoDeleteQueue() {
+        if (isAutoDeletingThought || isDeleting || !autoDeleteThoughtsEnabled) return;
+
+        // Clean up disconnected or already-handled turns
+        for (const t of Array.from(pendingAutoDeleteTurns)) {
+            if (!t.isConnected || handledThoughtTurns.has(t) || !t.querySelector(SELECTORS.thoughtChunk)) {
+                pendingAutoDeleteTurns.delete(t);
+                waitForStreamEndTurns.delete(t);
+            }
+        }
+
+        if (pendingAutoDeleteTurns.size === 0) return;
+
+        const generating = isModelGenerating();
+        let nextTurn = null;
+        for (const t of pendingAutoDeleteTurns) {
+            if (waitForStreamEndTurns.has(t) && generating) {
+                continue;
+            }
+            nextTurn = t;
+            break;
+        }
+
+        if (!nextTurn) {
+            scheduleAutoDeleteRetry(150);
+            return;
+        }
+
+        // If the thought turn now shares the same ms-chat-turn with non-thought output text,
+        // avoid deleting the whole turn (which would delete the response text too)
+        if (!isThoughtOnlyTurn(nextTurn)) {
+            pendingAutoDeleteTurns.delete(nextTurn);
+            waitForStreamEndTurns.delete(nextTurn);
+            handledThoughtTurns.add(nextTurn);
+            if (nextTurn.querySelector(SELECTORS.thoughtChunk) && hasNonThoughtOutputText(nextTurn)) {
+                await handleInlineThoughtChunkRemoval(nextTurn);
+            }
+            if (pendingAutoDeleteTurns.size > 0) scheduleAutoDeleteRetry(40);
+            return;
+        }
+
+        isAutoDeletingThought = true;
+        try {
+            const status = await autoDeleteThoughtTurn(nextTurn);
+
+            if (status === 'done' || status === 'abort') {
+                pendingAutoDeleteTurns.delete(nextTurn);
+                waitForStreamEndTurns.delete(nextTurn);
+                if (status === 'done') handledThoughtTurns.add(nextTurn);
+            } else if (status === 'wait-stream') {
+                waitForStreamEndTurns.add(nextTurn);
+            } else if (status === 'retry') {
+                const attempts = (thoughtDeleteAttempts.get(nextTurn) || 0) + 1;
+                thoughtDeleteAttempts.set(nextTurn, attempts);
+                if (attempts >= 3 && !isModelGenerating()) {
+                    pendingAutoDeleteTurns.delete(nextTurn);
+                    waitForStreamEndTurns.delete(nextTurn);
+                    handledThoughtTurns.add(nextTurn);
+                }
+            }
+        } finally {
+            isAutoDeletingThought = false;
+            if (pendingAutoDeleteTurns.size > 0) {
+                scheduleAutoDeleteRetry(120);
+            }
+        }
+    }
+
+    function scanForAutoDeleteThoughts() {
+        if (!autoDeleteThoughtsEnabled || isDeleting) return;
+
+        const turns = Array.from(document.querySelectorAll(SELECTORS.turn));
+        if (turns.length === 0) return;
+
+        const now = Date.now();
+        const generating = isModelGenerating();
+        const recentlyTriggered = now - lastGenerationTriggerAt < 180000;
+        const recentlyScrolled = now - lastUserScrollAt < 350;
+
+        // 1. Arm genuinely live thought turns
+        for (let i = 0; i < turns.length; i++) {
+            const turn = turns[i];
+            if (
+                ignoredHistoricalTurns.has(turn) ||
+                handledThoughtTurns.has(turn) ||
+                armedThoughtTurns.has(turn)
+            ) {
+                continue;
+            }
+            if (isUserTurn(turn) || !turn.querySelector(SELECTORS.thoughtChunk)) continue;
+
+            // Check if any subsequent sibling model turn already has output text
+            let hasSubsequentOutput = false;
+            let hasSubsequentTurn = false;
+            for (let j = i + 1; j < turns.length; j++) {
+                if (isUserTurn(turns[j])) break;
+                hasSubsequentTurn = true;
+                if (hasNonThoughtOutputText(turns[j])) {
+                    hasSubsequentOutput = true;
+                    break;
+                }
+            }
+
+            const hasShimmer = Boolean(turn.querySelector('.thinking-shimmer'));
+            const isActivelyThinking =
+                !hasNonThoughtOutputText(turn) &&
+                !hasSubsequentOutput &&
+                (hasShimmer ||
+                    (!hasSubsequentTurn &&
+                        (generating || recentlyTriggered || (now > routeIgnoreUntil && !recentlyScrolled))));
+
+            // Also cover fast models where thought + first text token mount in the same batch at the end of chat
+            const isFastTailGeneration =
+                (generating || recentlyTriggered) &&
+                !recentlyScrolled &&
+                now > routeIgnoreUntil &&
+                i >= turns.length - 2 &&
+                !turns.slice(i + 1).some(isUserTurn);
+
+            if (isActivelyThinking || isFastTailGeneration) {
+                armedThoughtTurns.add(turn);
+            }
+        }
+
+        // 2. Immediately queue armed thought turns as soon as non-thought text output starts
+        let queuedAny = false;
+        for (let i = 0; i < turns.length; i++) {
+            const turn = turns[i];
+            if (!armedThoughtTurns.has(turn) || handledThoughtTurns.has(turn)) continue;
+
+            if (isThoughtOnlyTurn(turn)) {
+                let textOutputStarted = false;
+                for (let j = i + 1; j < turns.length; j++) {
+                    if (isUserTurn(turns[j])) break;
+                    if (hasNonThoughtOutputText(turns[j])) {
+                        textOutputStarted = true;
+                        break;
+                    }
+                }
+
+                if (textOutputStarted && !pendingAutoDeleteTurns.has(turn)) {
+                    pendingAutoDeleteTurns.add(turn);
+                    queuedAny = true;
+                }
+            } else if (turn.querySelector(SELECTORS.thoughtChunk) && hasNonThoughtOutputText(turn)) {
+                // Single-turn fallback: thought chunk shares the same turn as text output
+                handledThoughtTurns.add(turn);
+                handleInlineThoughtChunkRemoval(turn);
+            }
+        }
+
+        if (queuedAny || (!isAutoDeletingThought && pendingAutoDeleteTurns.size > 0)) {
+            drainAutoDeleteQueue();
+        }
+    }
+
+    // =========================================================================
     // Observers & Init
     // =========================================================================
 
-    const mainObserver = new MutationObserver(() => {
+    const mainObserver = new MutationObserver((mutations) => {
         // 1. Inject menu items into open overlays:
         //    - "Clear chat" underneath "Raw Mode" in the toolbar three-dots menu
         //    - "Delete from here" underneath "Delete" in a chat turn's three-dots menu
-        if (!isDeleting) {
+        if (!isDeleting && !isAutoDeletingThought) {
             for (const menu of document.querySelectorAll(SELECTORS.menuContent)) {
                 if (!menu.isConnected) continue;
 
@@ -2800,16 +3861,32 @@
             }
         }
 
-        // 2. Keep "Search text" + "Go to top" synced when navigating or if toolbar re-mounts
+        // 2. Keep "Search text", "Go to top", and "Auto-delete thoughts" synced across route/DOM changes
         const pathChanged = window.location.pathname !== lastPathname;
         if (pathChanged) {
             const prevPathname = lastPathname;
             lastPathname = window.location.pathname;
+            resetAutoDeleteForRouteChange();
             if (!prevPathname.endsWith('/new_chat')) {
                 invalidateChatCache(true);
                 if (isSearchOpen) closeSearchPanel();
             } else {
                 invalidateChatCache(false);
+            }
+        } else if (Date.now() > routeIgnoreUntil) {
+            // Detect newly submitted user turns at the end of the chat as a generation trigger
+            for (const m of mutations) {
+                for (const node of m.addedNodes) {
+                    if (
+                        node.nodeType === Node.ELEMENT_NODE &&
+                        node.matches &&
+                        node.matches(SELECTORS.turn) &&
+                        isUserTurn(node) &&
+                        !node.nextElementSibling
+                    ) {
+                        lastGenerationTriggerAt = Date.now();
+                    }
+                }
             }
         }
 
@@ -2826,18 +3903,43 @@
         ) {
             scheduleToolbarSync();
         }
+
+        const autoDeleteRow = document.getElementById(AUTO_DELETE_ROW_ID);
+        if (
+            pathChanged ||
+            !autoDeleteRow ||
+            !autoDeleteRow.isConnected ||
+            !observedRunSettings ||
+            !observedRunSettings.isConnected
+        ) {
+            scheduleToolsToggleSync();
+        }
+
+        if (autoDeleteThoughtsEnabled && !isDeleting) {
+            scheduleAutoDeleteScan();
+        }
     });
 
     function init() {
+        markExistingTurnsAsHistorical({ includeActiveThinking: true });
         ensureToolbarButtons();
+        ensureAutoDeleteToolsToggle();
         mainObserver.observe(document.body, { childList: true, subtree: true });
+
         window.addEventListener('popstate', () => {
+            resetAutoDeleteForRouteChange();
             invalidateChatCache(true);
             if (isSearchOpen) closeSearchPanel();
             scheduleToolbarSync();
+            scheduleToolsToggleSync();
         });
         window.addEventListener('resize', () => {
             if (isSearchOpen) positionSearchPanel();
+        });
+        window.addEventListener('storage', (e) => {
+            if (e.key === AUTO_DELETE_STORAGE_KEY) {
+                setAutoDeleteThoughtsEnabled(e.newValue === 'true');
+            }
         });
     }
 
