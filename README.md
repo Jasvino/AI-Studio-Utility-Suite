@@ -7,6 +7,7 @@ Features:
 - Search for text
 - Delete from here
 - Go to top
+- Auto-delete thoughts
 
 ## Clear chat
 <img src="assets/clearchat.gif" alt="clearchat" width="700">
