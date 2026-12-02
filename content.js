@@ -28,7 +28,11 @@
     const SELECTORS = {
         // Delete from here & Clear chat
         turn: 'ms-chat-turn',
-        turnOptionsBtn: 'ms-chat-turn-options button',
+        turnOptionsBtn: [
+            'ms-chat-turn-options button',
+            'ms-turn-actions button.mat-mdc-menu-trigger',
+            '.turn-actions button.mat-mdc-menu-trigger'
+        ].join(', '),
         menuContent: 'div.mat-mdc-menu-content',
         menuItem: 'button[role="menuitem"], button.mat-mdc-menu-item',
         rawModeMenuItem: [
@@ -76,15 +80,52 @@
             '[data-test-id="functionCallingTooltip"]',
             '[data-test-id="searchAsAToolTooltip"]',
             '[data-test-id="browseAsAToolTooltip"]',
-            'ms-browse-as-a-tool'
+            '[data-test-id*="structuredOutput" i]',
+            '[data-test-id*="codeExecution" i]',
+            '[data-test-id*="functionCalling" i]',
+            '[data-test-id*="searchAsATool" i]',
+            '[data-test-id*="browseAsATool" i]',
+            '[data-test-id*="urlContext" i]',
+            '[data-test-id*="grounding" i]',
+            'ms-browse-as-a-tool',
+            'ms-url-context'
         ].join(', '),
-        thoughtChunk: 'ms-thought-chunk',
+        thoughtChunk: [
+            'ms-thought-chunk',
+            'ms-thought-step',
+            'ms-thinking-step',
+            'ms-thought',
+            'ms-thinking',
+            '.thoughts-container',
+            '.thought-container',
+            '.thinking-container',
+            '.thought-block',
+            'ms-conversation-markdown.scroll-box[class*="thou" i]',
+            'ms-conversation-markdown[class*="thought" i]',
+            'ms-conversation-markdown[class*="thinking" i]',
+            '[data-step-type="thought" i]',
+            '[data-type="thought" i]',
+            '[class*="thought-step" i]',
+            '[class*="thinking-step" i]',
+            '[class*="thought-chunk" i]'
+        ].join(', '),
+        thoughtStepDetail: 'div.step-detail-container, .step-detail-container',
         promptChunk: 'ms-prompt-chunk',
-        outputContentChunks: 'ms-text-chunk, ms-cmark-node, ms-code-block, .markdown-content',
+        outputContentChunks: [
+            'ms-conversation-markdown',
+            'ms-text-chunk',
+            'ms-cmark-node',
+            'ms-code-block',
+            '.markdown-content',
+            'markdown-renderer'
+        ].join(', '),
         stopBtn: [
             'run-button button.stoppable',
             'run-button button[aria-label*="Stop" i]',
-            'button[aria-label="Stop"]'
+            'button[aria-label="Stop"]',
+            'ms-prompt-box button[aria-label*="Stop" i]',
+            '.prompt-box-container button[aria-label*="Stop" i]',
+            'footer button[aria-label*="Stop" i]'
         ].join(', ')
     };
 
@@ -122,7 +163,53 @@
         '.katex-mathml',
         '.MathJax_Assistive_MathML',
         'ms-thought-chunk mat-expansion-panel-header',
+        `[${HIDDEN_THOUGHT_ATTR}="1"]`,
         '[hidden]'
+    ].join(', ');
+
+    const THOUGHT_HEADER_TEXT_RE =
+        /^(?:thoughts?(?:\s*\([^)]*\))?(?:\s+[\d.<]+\s*(?:s|sec|seconds?|m|min|minutes?))?(?:\s+expand\s+to\s+view\s+model\s+thoughts)?|thinking(?:\s+process)?(?:\s*\.{3}|\s*…)?|thought\s+for\s+.+|show\s+thinking|hide\s+thinking|expand\s+to\s+view\s+model\s+thoughts|思考过程|思考|思路)$/i;
+
+    const THOUGHT_HEADER_CANDIDATE_SELECTOR = [
+        'mat-expansion-panel-header',
+        '[class*="step-header" i]',
+        '[class*="thought-header" i]',
+        '[class*="thinking-header" i]',
+        'button[aria-expanded]'
+    ].join(', ');
+
+    const NON_THOUGHT_MARKDOWN_SELECTOR = [
+        'ms-conversation-markdown:not(.scroll-box):not([class*="thou" i])',
+        'ms-cmark-node',
+        'ms-text-chunk',
+        'ms-code-block',
+        '.markdown-content',
+        'markdown-renderer',
+        'pre',
+        'code'
+    ].join(', ');
+
+    const NON_THOUGHT_STEP_CONTENT_SELECTOR = [
+        'ms-function-call-chunk',
+        'ms-grounding-sources',
+        'ms-search-entry-point',
+        'ms-file-chunk',
+        'ms-image-chunk',
+        '[class*="function-call" i]',
+        '[class*="tool-call" i]',
+        '[class*="grounding" i]',
+        '[class*="code-execution" i]'
+    ].join(', ');
+
+    const TURN_CONTENT_BOUNDARY_SELECTOR = [
+        'ms-chat-turn',
+        '.turn-content',
+        '.chat-turn-container',
+        '.model-turn-container',
+        '.user-turn-container',
+        '.message-content',
+        '[class*="model-bubble" i]',
+        '[class*="turn-container" i]'
     ].join(', ');
 
     const THOUGHT_OUTPUT_EXCLUDED_SELECTOR = [
@@ -131,6 +218,8 @@
         '.turn-footer',
         '.actions',
         '.actions-container',
+        '.turn-actions',
+        '.message-actions',
         '.author-label',
         '.cdk-visually-hidden',
         '.sr-only',
@@ -138,16 +227,38 @@
         '.katex-mathml',
         '.MathJax_Assistive_MathML',
         '.thinking-shimmer',
+        '[class*="thinking-shimmer" i]',
         '.thought-collapsed-text',
         '.status-message',
         '.token-count',
         'mat-progress-spinner',
         'mat-progress-bar',
+        'mat-expansion-panel-header',
+        '[class*="step-header" i]',
+        '[class*="thought-header" i]',
+        '[class*="thinking-header" i]',
         'ms-thought-chunk',
+        'ms-thought-step',
+        'ms-thinking-step',
+        'ms-thought',
+        'ms-thinking',
+        '.thoughts-container',
+        '.thought-container',
+        '.thinking-container',
+        '.thought-block',
+        'ms-conversation-markdown.scroll-box[class*="thou" i]',
+        'ms-conversation-markdown[class*="thought" i]',
+        'ms-conversation-markdown[class*="thinking" i]',
+        '[data-step-type="thought" i]',
+        '[data-type="thought" i]',
+        '[class*="thought-step" i]',
+        '[class*="thinking-step" i]',
+        '[class*="thought-chunk" i]',
         'ms-function-call-chunk',
         'ms-grounding-sources',
         'ms-search-entry-point',
         'ms-hallucinations-disclaimer',
+        `[${HIDDEN_THOUGHT_ATTR}="1"]`,
         '[hidden]'
     ].join(', ');
 
@@ -331,9 +442,15 @@
         for (const item of items) {
             if (item.id === MENU_BTN_ID || item.id === CLEAR_CHAT_BTN_ID) continue;
             const icon = item.querySelector(SELECTORS.icon);
+            const iconText = icon ? icon.textContent.trim() : '';
+            const fontIcon = icon ? icon.getAttribute('fonticon') : '';
             if (
                 icon &&
-                (icon.textContent.trim() === 'delete' || icon.getAttribute('fonticon') === 'delete')
+                (iconText === 'delete' ||
+                    iconText === 'delete_outline' ||
+                    iconText === 'delete_forever' ||
+                    fontIcon === 'delete' ||
+                    fontIcon === 'delete_outline')
             ) {
                 return item;
             }
@@ -611,17 +728,41 @@
         (e) => {
             if (!e.isTrusted || isDeleting) return;
 
-            const optionsBtn = e.target.closest(SELECTORS.turnOptionsBtn);
-            if (optionsBtn) {
-                lastClickedTurn = optionsBtn.closest(SELECTORS.turn);
-            } else if (!e.target.closest('.cdk-overlay-container')) {
-                lastClickedTurn = null;
+            const directOptBtn = e.target.closest(SELECTORS.turnOptionsBtn);
+            if (directOptBtn) {
+                lastClickedTurn = directOptBtn.closest(SELECTORS.turn);
+            } else {
+                const fallbackTurn = e.target.closest(SELECTORS.turn);
+                const fallbackBtn = fallbackTurn ? e.target.closest('button') : null;
+                if (fallbackTurn && fallbackBtn && fallbackBtn === findTurnOptionsButton(fallbackTurn)) {
+                    lastClickedTurn = fallbackTurn;
+                } else if (!e.target.closest('.cdk-overlay-container')) {
+                    lastClickedTurn = null;
+                }
             }
+
+            const clickedBtn = e.target.closest('button, run-button');
+            const clickedIconName = clickedBtn?.querySelector(SELECTORS.icon)?.textContent.trim() || '';
+            const isPromptSubmitBtn = Boolean(
+                clickedBtn &&
+                clickedBtn.closest(
+                    'ms-prompt-box, .prompt-box-container, ms-chunk-editor, footer, [class*="prompt-input" i], [class*="chat-input" i]'
+                ) &&
+                (
+                    clickedBtn.matches(
+                        '[type="submit"], [aria-label*="Run" i], [aria-label*="Send" i], [iconname="send"], [iconname="arrow_upward"], [iconname="play_arrow"]'
+                    ) ||
+                    clickedIconName === 'send' ||
+                    clickedIconName === 'arrow_upward' ||
+                    clickedIconName === 'play_arrow'
+                )
+            );
 
             if (
                 e.target.closest(
-                    'run-button, button[aria-label*="Run" i], button[aria-label*="Rerun" i], button[iconname="refresh"], button[type="submit"]'
+                    'run-button, button[aria-label*="Run" i], button[aria-label*="Send" i], button[aria-label*="Rerun" i], button[iconname="refresh"], button[iconname="send"], button[type="submit"]'
                 ) ||
+                isPromptSubmitBtn ||
                 (e.target.closest('ms-chat-turn button') &&
                     /\b(Save|Rerun)\b/i.test(e.target.closest('ms-chat-turn button').textContent))
             ) {
@@ -637,7 +778,7 @@
             // Re-sync Tools toggle right away when user expands/collapses Tools or opens Run Settings
             if (
                 e.target.closest(
-                    `${SELECTORS.settingsGroupHeader}, button[aria-label*="run settings" i], button[aria-label*="settings" i]`
+                    `${SELECTORS.settingsGroupHeader}, mat-expansion-panel-header, [class*="group-header" i], button[aria-label*="run settings" i], button[aria-label*="settings" i]`
                 )
             ) {
                 setTimeout(scheduleToolsToggleSync, 20);
@@ -1718,13 +1859,20 @@
         (e) => {
             if (e.key === 'Enter' && !e.isComposing) {
                 const target = e.target;
+                if (!(target instanceof Element)) return;
+                const isInputEl =
+                    target instanceof HTMLTextAreaElement ||
+                    target.getAttribute('contenteditable') === 'true';
+                if (!isInputEl) return;
+
                 const isInPromptBox =
-                    target instanceof HTMLTextAreaElement &&
                     !target.closest(`#${SEARCH_PANEL_ID}`) &&
-                    target.closest('ms-prompt-box, .prompt-box-container, ms-chunk-editor, footer');
-                const isInTurnEditor =
-                    target instanceof HTMLTextAreaElement &&
-                    target.closest(SELECTORS.turn);
+                    Boolean(
+                        target.closest(
+                            'ms-prompt-box, .prompt-box-container, ms-chunk-editor, footer, ms-prompt-input, [class*="prompt-input" i], [class*="chat-input" i]'
+                        )
+                    );
+                const isInTurnEditor = Boolean(target.closest(SELECTORS.turn));
 
                 if (
                     (isInPromptBox && !e.shiftKey) ||
@@ -1773,6 +1921,7 @@
 
             const tag = node.tagName;
             if (SEARCH_EXCLUDED_TAGS.has(tag)) return;
+            if (node.hasAttribute(HIDDEN_THOUGHT_ATTR)) return;
             if (node.hasAttribute(SEARCH_MARK_ATTR)) {
                 for (let child = node.firstChild; child; child = child.nextSibling) {
                     walk(child);
@@ -3407,26 +3556,199 @@
 
     // --- Live thought detection & deletion ---
 
+    function findTurnOptionsButton(turn) {
+        if (!turn) return null;
+        const direct = turn.querySelector(SELECTORS.turnOptionsBtn);
+        if (direct) return direct;
+
+        const fallbackSelectors = [
+            'button[aria-label*="More options" i]',
+            'button[aria-label*="View more actions" i]',
+            'button[aria-label*="More actions" i]',
+            'button[aria-label*="Open options" i]',
+            'button[aria-haspopup="menu"]',
+            'button.mat-mdc-menu-trigger'
+        ];
+
+        for (const sel of fallbackSelectors) {
+            for (const btn of turn.querySelectorAll(sel)) {
+                if (isInsideThought(btn)) continue;
+                const icon = btn.querySelector(SELECTORS.icon);
+                const iconName = icon ? icon.textContent.trim() : '';
+                if (
+                    iconName === 'more_vert' ||
+                    iconName === 'more_horiz' ||
+                    /more|options|actions/i.test(btn.getAttribute('aria-label') || '')
+                ) {
+                    return btn;
+                }
+            }
+        }
+        return null;
+    }
+
+    function isThoughtHeaderElement(el) {
+        if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+        if (!el.matches(THOUGHT_HEADER_CANDIDATE_SELECTOR)) return false;
+        if (el.closest(NON_THOUGHT_MARKDOWN_SELECTOR)) return false;
+        const label = getLabelTextWithoutIcons(el);
+        return THOUGHT_HEADER_TEXT_RE.test(label);
+    }
+
+    function isThoughtStepDetailContainer(el) {
+        if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+        if (el.querySelector(NON_THOUGHT_STEP_CONTENT_SELECTOR)) {
+            return false;
+        }
+        if (
+            el.matches('[class*="thought" i], [class*="thinking" i], [class*="thou" i]') ||
+            el.querySelector(
+                'ms-conversation-markdown.scroll-box[class*="thou" i], ms-conversation-markdown[class*="thought" i], ms-conversation-markdown[class*="thinking" i], [class*="thought" i], [class*="thinking" i], .thinking-shimmer, [class*="thinking-shimmer" i]'
+            )
+        ) {
+            return true;
+        }
+
+        const stepWrapper = el.parentElement;
+        if (stepWrapper) {
+            if (stepWrapper.matches('[class*="thought" i], [class*="thinking" i]')) {
+                return true;
+            }
+            const header =
+                (el.previousElementSibling &&
+                el.previousElementSibling.matches(
+                    'mat-expansion-panel-header, [class*="step-header" i], [class*="header" i], button'
+                )
+                    ? el.previousElementSibling
+                    : null) ||
+                stepWrapper.querySelector(
+                    ':scope > mat-expansion-panel-header, :scope > [class*="step-header" i], :scope > [class*="thought-header" i], :scope > [class*="thinking-header" i], :scope > button'
+                );
+
+            if (header && !el.contains(header)) {
+                const label = getLabelTextWithoutIcons(header);
+                if (THOUGHT_HEADER_TEXT_RE.test(label)) return true;
+                if (
+                    /\b(function|tool|search|grounding|url|browse|code|execution|maps|file)\b/i.test(
+                        label
+                    )
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        if (
+            el.querySelector('ms-conversation-markdown.scroll-box') &&
+            !el.querySelector('ms-code-block')
+        ) {
+            return true;
+        }
+
+        return false;
+    }
+
+    function isInsideThought(node) {
+        if (!node) return false;
+        const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+        if (!el) return false;
+
+        if (el.closest(SELECTORS.thoughtChunk)) return true;
+        if (el.closest(`[${HIDDEN_THOUGHT_ATTR}="1"]`)) return true;
+
+        const stepDetail = el.closest(SELECTORS.thoughtStepDetail);
+        if (stepDetail && isThoughtStepDetailContainer(stepDetail)) return true;
+
+        const headerEl = el.closest(THOUGHT_HEADER_CANDIDATE_SELECTOR);
+        if (headerEl && isThoughtHeaderElement(headerEl)) return true;
+
+        return false;
+    }
+
+    function findThoughtElementsInTurn(turn, { includeHidden = false } = {}) {
+        if (!turn || !turn.isConnected) return [];
+
+        const candidates = [];
+        const addCandidate = (el) => {
+            if (!el || !el.isConnected) return;
+            if (!includeHidden && el.closest(`[${HIDDEN_THOUGHT_ATTR}="1"]`)) return;
+            if (!candidates.includes(el)) candidates.push(el);
+        };
+
+        for (const el of turn.querySelectorAll(SELECTORS.thoughtChunk)) {
+            addCandidate(el);
+        }
+        for (const el of turn.querySelectorAll(SELECTORS.thoughtStepDetail)) {
+            if (isThoughtStepDetailContainer(el)) addCandidate(el);
+        }
+        for (const el of turn.querySelectorAll(THOUGHT_HEADER_CANDIDATE_SELECTOR)) {
+            if (isThoughtHeaderElement(el)) addCandidate(el);
+        }
+
+        // Keep only outermost matched elements
+        return candidates.filter(
+            (el) => !candidates.some((other) => other !== el && other.contains(el))
+        );
+    }
+
+    function hasThoughtInTurn(turn, opts = {}) {
+        return findThoughtElementsInTurn(turn, opts).length > 0;
+    }
+
     function isUserTurn(turn) {
         if (!turn) return false;
-        return Boolean(
+        const role = (
+            turn.getAttribute('data-turn-role') ||
+            turn.getAttribute('data-role') ||
+            ''
+        ).toLowerCase();
+        if (role === 'user') return true;
+        if (role === 'model' || role === 'assistant') return false;
+
+        if (
             turn.classList.contains('user') ||
-            turn.querySelector('.chat-turn-container.user, .user-prompt-container')
-        );
+            turn.classList.contains('user-turn') ||
+            turn.classList.contains('user-message')
+        ) {
+            return true;
+        }
+
+        if (
+            turn.querySelector(
+                '.chat-turn-container.user, .user-prompt-container, .user-turn-container, .user-bubble, [class*="user-bubble" i], [data-turn-role="User" i], [data-role="user" i]'
+            )
+        ) {
+            return true;
+        }
+
+        const authorLabel = turn.querySelector('.author-label');
+        if (
+            authorLabel &&
+            !authorLabel.closest(SELECTORS.outputContentChunks) &&
+            /^user$/i.test(authorLabel.textContent.trim())
+        ) {
+            return true;
+        }
+
+        return false;
     }
 
     function isModelGenerating() {
         if (document.querySelector(SELECTORS.stopBtn)) return true;
-        for (const btn of document.querySelectorAll('run-button button')) {
+        for (const btn of document.querySelectorAll(
+            'run-button button, ms-prompt-box button, .prompt-box-container button, footer button'
+        )) {
             const icon = btn.querySelector(SELECTORS.icon);
             const iconName = icon ? icon.textContent.trim() : '';
             if (iconName === 'stop' || iconName === 'stop_circle') return true;
         }
-        if (document.querySelector(`${SELECTORS.thoughtChunk} .thinking-shimmer`)) return true;
+        if (document.querySelector('.thinking-shimmer, [class*="thinking-shimmer" i]')) {
+            return true;
+        }
         return false;
     }
 
-    function extractCleanNonThoughtText(root) {
+    function extractCleanNonThoughtText(root, { ignoreThoughtHeaders = false } = {}) {
         if (!root || !root.isConnected) return '';
         let text = '';
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -3439,7 +3761,9 @@
             if (!parent) continue;
             if (SEARCH_EXCLUDED_TAGS.has(parent.tagName)) continue;
             if (parent.closest(THOUGHT_OUTPUT_EXCLUDED_SELECTOR)) continue;
-            if (parent.closest('button, mat-icon, ms-chat-turn-options')) continue;
+            if (parent.closest('button, [role="button"], mat-icon, ms-chat-turn-options')) continue;
+            if (isInsideThought(parent)) continue;
+            if (ignoreThoughtHeaders && THOUGHT_HEADER_TEXT_RE.test(val.trim())) continue;
 
             text += val;
             if (text.trim().length > 0) return text;
@@ -3452,7 +3776,7 @@
 
         const chunks = turn.querySelectorAll(SELECTORS.outputContentChunks);
         for (const chunk of chunks) {
-            if (chunk.closest(SELECTORS.thoughtChunk)) continue;
+            if (isInsideThought(chunk)) continue;
             if (chunk.closest(THOUGHT_OUTPUT_EXCLUDED_SELECTOR)) continue;
             if (extractCleanNonThoughtText(chunk).trim().length > 0) {
                 return true;
@@ -3460,8 +3784,13 @@
         }
 
         if (chunks.length === 0) {
-            const turnContent = turn.querySelector('.turn-content');
-            if (turnContent && extractCleanNonThoughtText(turnContent).trim().length > 0) {
+            const turnContent = turn.querySelector(
+                '.turn-content, .model-turn-container, .chat-turn-container.model, [class*="model-bubble" i], .message-content'
+            );
+            if (
+                turnContent &&
+                extractCleanNonThoughtText(turnContent, { ignoreThoughtHeaders: true }).trim().length > 0
+            ) {
                 return true;
             }
         }
@@ -3469,11 +3798,23 @@
         return false;
     }
 
+    function subtreeHasNonThoughtOutput(root) {
+        if (!root || !root.isConnected) return false;
+        for (const chunk of root.querySelectorAll(SELECTORS.outputContentChunks)) {
+            if (isInsideThought(chunk)) continue;
+            if (chunk.closest(THOUGHT_OUTPUT_EXCLUDED_SELECTOR)) continue;
+            if (extractCleanNonThoughtText(chunk).trim().length > 0) {
+                return true;
+            }
+        }
+        return extractCleanNonThoughtText(root, { ignoreThoughtHeaders: true }).trim().length > 0;
+    }
+
     function isThoughtOnlyTurn(turn) {
         if (!turn || !turn.isConnected || isUserTurn(turn)) return false;
-        if (!turn.querySelector(SELECTORS.thoughtChunk)) return false;
+        if (!hasThoughtInTurn(turn, { includeHidden: true })) return false;
         if (hasNonThoughtOutputText(turn)) return false;
-        if (turn.querySelector('ms-file-chunk, ms-image-chunk, ms-function-call-chunk')) {
+        if (turn.querySelector(NON_THOUGHT_STEP_CONTENT_SELECTOR)) {
             return false;
         }
         return true;
@@ -3481,7 +3822,8 @@
 
     function isActivelyThinkingTurn(turn) {
         if (!isThoughtOnlyTurn(turn)) return false;
-        if (turn.querySelector('.thinking-shimmer')) return true;
+        if (turn.querySelector('.thinking-shimmer, [class*="thinking-shimmer" i]')) return true;
+        if (!isModelGenerating()) return false;
 
         let next = turn.nextElementSibling;
         while (next) {
@@ -3538,31 +3880,51 @@
         });
     }
 
-    function findThoughtOnlyContainerInTurn(turn, thoughtChunk) {
-        const promptChunk = thoughtChunk.closest(SELECTORS.promptChunk);
-        if (promptChunk && turn.contains(promptChunk)) {
-            const hasNonThoughtChunk = Array.from(
-                promptChunk.querySelectorAll(SELECTORS.outputContentChunks)
-            ).some((el) => !el.closest(SELECTORS.thoughtChunk));
-            if (!hasNonThoughtChunk) return promptChunk;
+    function findThoughtOnlyContainerInTurn(turn, thoughtEl) {
+        if (!thoughtEl || !turn || !turn.contains(thoughtEl)) return thoughtEl;
+
+        let cur = thoughtEl;
+        while (cur.parentElement && cur.parentElement !== turn) {
+            const parent = cur.parentElement;
+            if (parent.matches(TURN_CONTENT_BOUNDARY_SELECTOR)) break;
+            if (
+                parent.querySelector(
+                    `ms-chat-turn-options, .turn-actions, .turn-footer, .actions, ${NON_THOUGHT_STEP_CONTENT_SELECTOR}`
+                )
+            ) {
+                break;
+            }
+            if (subtreeHasNonThoughtOutput(parent)) break;
+            cur = parent;
         }
-        return thoughtChunk;
+        return cur;
     }
 
     async function handleInlineThoughtChunkRemoval(turn) {
-        const thoughtChunks = Array.from(turn.querySelectorAll(SELECTORS.thoughtChunk));
-        for (const chunk of thoughtChunks) {
-            const container = findThoughtOnlyContainerInTurn(turn, chunk);
-            const turnLevelOpt = turn.querySelector(SELECTORS.turnOptionsBtn);
+        const thoughtEls = findThoughtElementsInTurn(turn, { includeHidden: false });
+        const turnLevelOpt = findTurnOptionsButton(turn);
 
-            // Only click a native delete/options control if it is strictly scoped to the thought chunk itself
+        for (const el of thoughtEls) {
+            if (!el.isConnected || el.closest(`[${HIDDEN_THOUGHT_ATTR}="1"]`)) continue;
+
+            const container = findThoughtOnlyContainerInTurn(turn, el);
+            if (!container || !container.isConnected || container.closest(`[${HIDDEN_THOUGHT_ATTR}="1"]`)) {
+                continue;
+            }
+
+            // Only click a native delete/options control if it is strictly scoped to the thought container itself
             const scopedDeleteBtn = Array.from(container.querySelectorAll('button')).find((btn) => {
                 if (btn === turnLevelOpt) return false;
-                if (btn.closest('mat-expansion-panel-header')) return false;
+                if (btn.closest('mat-expansion-panel-header, [class*="step-header" i]')) return false;
                 const icon = btn.querySelector(SELECTORS.icon);
                 const iconName = icon ? icon.textContent.trim() : '';
                 const aria = btn.getAttribute('aria-label') || '';
-                return iconName === 'delete' || /\bdelete\b/i.test(aria);
+                return (
+                    iconName === 'delete' ||
+                    iconName === 'delete_outline' ||
+                    iconName === 'delete_forever' ||
+                    /\bdelete\b/i.test(aria)
+                );
             });
 
             if (
@@ -3577,6 +3939,21 @@
 
             if (container.isConnected) {
                 container.setAttribute(HIDDEN_THOUGHT_ATTR, '1');
+                if (
+                    container.matches(
+                        'div.step-detail-container, .step-detail-container, ms-conversation-markdown.scroll-box[class*="thou" i]'
+                    )
+                ) {
+                    const prev = container.previousElementSibling;
+                    if (
+                        prev &&
+                        !prev.hasAttribute(HIDDEN_THOUGHT_ATTR) &&
+                        isThoughtHeaderElement(prev) &&
+                        !subtreeHasNonThoughtOutput(prev)
+                    ) {
+                        prev.setAttribute(HIDDEN_THOUGHT_ATTR, '1');
+                    }
+                }
             }
         }
     }
@@ -3599,25 +3976,26 @@
         );
 
         turn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
-        const innerContainer = turn.querySelector('.chat-turn-container');
-        if (innerContainer) {
-            innerContainer.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+        for (const inner of turn.querySelectorAll(
+            '.chat-turn-container, [class*="bubble" i], [class*="turn-container" i]'
+        )) {
+            inner.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
         }
 
-        let optBtn = turn.querySelector(SELECTORS.turnOptionsBtn);
+        let optBtn = findTurnOptionsButton(turn);
         if (!optBtn) {
             await waitUntil(
                 () =>
                     !turn.isConnected ||
                     !autoDeleteThoughtsEnabled ||
                     isDeleting ||
-                    Boolean(turn.querySelector(SELECTORS.turnOptionsBtn)),
+                    Boolean(findTurnOptionsButton(turn)),
                 300,
                 20
             );
             if (!turn.isConnected) return 'done';
             if (!autoDeleteThoughtsEnabled || isDeleting) return 'abort';
-            optBtn = turn.querySelector(SELECTORS.turnOptionsBtn);
+            optBtn = findTurnOptionsButton(turn);
         }
 
         if (!optBtn || optBtn.disabled || optBtn.getAttribute('aria-disabled') === 'true') {
@@ -3647,7 +4025,7 @@
 
         const deleted = await waitUntil(
             () =>
-                ((!document.body.contains(turn) || !turn.querySelector(SELECTORS.thoughtChunk)) &&
+                ((!document.body.contains(turn) || !hasThoughtInTurn(turn, { includeHidden: true })) &&
                     !document.querySelector(SELECTORS.menuContent)) ||
                 window.location.pathname !== startPathname,
             2000,
@@ -3685,7 +4063,7 @@
 
         // Clean up disconnected or already-handled turns
         for (const t of Array.from(pendingAutoDeleteTurns)) {
-            if (!t.isConnected || handledThoughtTurns.has(t) || !t.querySelector(SELECTORS.thoughtChunk)) {
+            if (!t.isConnected || handledThoughtTurns.has(t) || !hasThoughtInTurn(t, { includeHidden: true })) {
                 pendingAutoDeleteTurns.delete(t);
                 waitForStreamEndTurns.delete(t);
             }
@@ -3713,8 +4091,7 @@
         if (!isThoughtOnlyTurn(nextTurn)) {
             pendingAutoDeleteTurns.delete(nextTurn);
             waitForStreamEndTurns.delete(nextTurn);
-            handledThoughtTurns.add(nextTurn);
-            if (nextTurn.querySelector(SELECTORS.thoughtChunk) && hasNonThoughtOutputText(nextTurn)) {
+            if (hasThoughtInTurn(nextTurn, { includeHidden: false }) && hasNonThoughtOutputText(nextTurn)) {
                 await handleInlineThoughtChunkRemoval(nextTurn);
             }
             if (pendingAutoDeleteTurns.size > 0) scheduleAutoDeleteRetry(40);
@@ -3748,6 +4125,17 @@
         }
     }
 
+    function isLatestUserTurnInChat(turn) {
+        if (!turn || !isUserTurn(turn)) return false;
+        const turns = Array.from(document.querySelectorAll(SELECTORS.turn));
+        const idx = turns.indexOf(turn);
+        if (idx === -1) return false;
+        for (let i = idx + 1; i < turns.length; i++) {
+            if (isUserTurn(turns[i])) return false;
+        }
+        return true;
+    }
+
     function scanForAutoDeleteThoughts() {
         if (!autoDeleteThoughtsEnabled || isDeleting) return;
 
@@ -3769,7 +4157,7 @@
             ) {
                 continue;
             }
-            if (isUserTurn(turn) || !turn.querySelector(SELECTORS.thoughtChunk)) continue;
+            if (isUserTurn(turn) || !hasThoughtInTurn(turn, { includeHidden: false })) continue;
 
             // Check if any subsequent sibling model turn already has output text
             let hasSubsequentOutput = false;
@@ -3783,7 +4171,9 @@
                 }
             }
 
-            const hasShimmer = Boolean(turn.querySelector('.thinking-shimmer'));
+            const hasShimmer = Boolean(
+                turn.querySelector('.thinking-shimmer, [class*="thinking-shimmer" i]')
+            );
             const isActivelyThinking =
                 !hasNonThoughtOutputText(turn) &&
                 !hasSubsequentOutput &&
@@ -3793,9 +4183,8 @@
 
             // Also cover fast models where thought + first text token mount in the same batch at the end of chat
             const isFastTailGeneration =
-                (generating || recentlyTriggered) &&
+                ((generating && now > routeIgnoreUntil) || recentlyTriggered) &&
                 !recentlyScrolled &&
-                now > routeIgnoreUntil &&
                 i >= turns.length - 2 &&
                 !turns.slice(i + 1).some(isUserTurn);
 
@@ -3824,9 +4213,8 @@
                     pendingAutoDeleteTurns.add(turn);
                     queuedAny = true;
                 }
-            } else if (turn.querySelector(SELECTORS.thoughtChunk) && hasNonThoughtOutputText(turn)) {
-                // Single-turn fallback: thought chunk shares the same turn as text output
-                handledThoughtTurns.add(turn);
+            } else if (hasThoughtInTurn(turn, { includeHidden: false }) && hasNonThoughtOutputText(turn)) {
+                // Single-turn fallback: thought step shares the same turn as text output
                 handleInlineThoughtChunkRemoval(turn);
             }
         }
@@ -3877,13 +4265,11 @@
             // Detect newly submitted user turns at the end of the chat as a generation trigger
             for (const m of mutations) {
                 for (const node of m.addedNodes) {
-                    if (
-                        node.nodeType === Node.ELEMENT_NODE &&
-                        node.matches &&
-                        node.matches(SELECTORS.turn) &&
-                        isUserTurn(node) &&
-                        !node.nextElementSibling
-                    ) {
+                    if (node.nodeType !== Node.ELEMENT_NODE || !node.matches) continue;
+                    const addedTurn = node.matches(SELECTORS.turn)
+                        ? node
+                        : node.querySelector?.(SELECTORS.turn);
+                    if (isLatestUserTurnInChat(addedTurn)) {
                         lastGenerationTriggerAt = Date.now();
                     }
                 }
